@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpmgraft"
+version = "0.1.0"
+description = "Inspect, graft and diff RPM packages. Companion tooling for a write-up on RPM repackaging."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "firekwinox" }]
+keywords = ["rpm", "security", "packaging", "supply-chain"]
+
+[project.scripts]
+rpmgraft = "rpmgraft.cli:main"
+
+[project.urls]
+Homepage = "https://firekwinox.xyz"
+
+[tool.setuptools]
+packages = ["rpmgraft"]
