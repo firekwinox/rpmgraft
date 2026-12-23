@@ -55,6 +55,16 @@ def test_graft_refuses_duplicate_hook():
     raise AssertionError("grafting the same hook twice should fail")
 
 
+def test_graft_keeps_index_sorted():
+    # rpm v6 requires the header index sorted by tag; graft must preserve that
+    rpm = Rpm(make_rpm())
+    rpm.graft_scriptlet("post", "echo p")
+    rpm.graft_scriptlet("pre", "echo q")
+    tags = [e.tag for e in rpm.main[1:]]  # skip the region entry
+    assert tags == sorted(tags), tags
+    assert 1023 in tags and 1024 in tags  # PREIN and POSTIN both present
+
+
 def test_region_trailer_is_consistent_after_graft():
     rpm = Rpm(make_rpm())
     rpm.graft_scriptlet("pre", "echo x")

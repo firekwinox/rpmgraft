@@ -55,10 +55,15 @@ An RPM is `lead | signature header | main header | payload`. Scriptlets are
 string tags in the **main header**, inside a self-describing *immutable region*.
 `rpmgraft`:
 
-1. appends the scriptlet tags just before the region trailer and fixes the
-   trailer, so every other header byte and the whole payload stay identical;
-2. recomputes the main-header SHA-256/SHA-1 and the header+payload MD5/size in
-   the signature header, and drops RSA/DSA/PGP tags.
+1. adds the scriptlet tags to the region, in tag-sorted order, and rebuilds the
+   region trailer, leaving the payload untouched;
+2. recomputes the header digests in the signature header (SHA-256, SHA3-256,
+   SHA-1 and the header+payload MD5/size, whichever the package used) and drops
+   the signature tags.
+
+It handles both rpm v4 and v6 packages. v6 adds a SHA3-256 header digest and
+requires the index sorted by tag with the data store in that order, so the
+region is rebuilt rather than spliced.
 
 What it cannot do is forge the vendor's signature: that covers the header it just
 changed. A grafted package installs fine wherever signatures are not enforced
@@ -81,6 +86,7 @@ replaces the vendor identity with theirs. Both halves are the point.
   an existing scriptlet (pick another hook).
 - Assumes every tag sits inside the immutable region, which is true for packages
   built by `rpmbuild`, `nfpm` and `fpm`.
+- Tested against rpm 4.16 (Rocky 9), 4.20 (Fedora 41) and 6.1 (Fedora rawhide).
 
 ## Tests
 
