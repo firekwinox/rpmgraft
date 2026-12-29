@@ -75,6 +75,35 @@ def test_region_trailer_is_consistent_after_graft():
     assert -negoff // 16 == nindex  # every tag still inside the immutable region
 
 
+def test_diff_covers_both_headers():
+    import contextlib
+    import io
+    import os
+    import tempfile
+    from argparse import Namespace
+
+    from rpmgraft.cli import cmd_diff
+
+    raw = make_rpm()
+    grafted = Rpm(raw)
+    grafted.graft_scriptlet("post", "echo hi")
+    with tempfile.TemporaryDirectory() as d:
+        pa = os.path.join(d, "a.rpm")
+        pb = os.path.join(d, "b.rpm")
+        with open(pa, "wb") as fh:
+            fh.write(raw)
+        with open(pb, "wb") as fh:
+            fh.write(grafted.to_bytes())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cmd_diff(Namespace(a=pa, b=pb))
+    text = out.getvalue()
+    assert "+ POSTIN" in text and "+ POSTINPROG" in text
+    assert "~ sig SHA256HEADER" in text  # digest recomputed over the new header
+    assert "~ sig SIGSIZE" in text       # header grew, so the size tag moves
+    assert "4 header field(s) differ" in text
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

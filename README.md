@@ -4,7 +4,8 @@ Inspect, graft and diff RPM packages, in a few hundred lines of pure-stdlib Pyth
 
 `rpmgraft` adds a scriptlet (`%pre`, `%post`, `%preun`, `%postun`) to an existing
 `.rpm` **without recompressing or touching the payload**, then rebuilds the
-signature header's digests and drops any signature. It exists to show, in a
+signature header's digests and drops the package signature. The fsverity
+file-signature tags sign the untouched files, so they are kept. It exists to show, in a
 reproducible way, how little a repackaged RPM differs from the vendor's original,
 and why that difference always includes a broken or missing signature.
 
@@ -44,9 +45,10 @@ rpmgraft diff duf-0.8.1.rpm duf-grafted.rpm
 ```
 + POSTIN         'echo touched >> /var/log/marker'
 + POSTINPROG     '/bin/sh'
-~ signature     ['RSA'] -> ['none']
-payload: IDENTICAL (7c75537267931e78 / 7c75537267931e78)
-2 header field(s) differ, payload bit-identical
+~ sig SHA256HEADER   67bc5d64699c426982... -> 885f7301a1db3af09e...
+~ sig SIGSIZE        916611 -> 916683
+payload: IDENTICAL (778f2683e457e027 / 778f2683e457e027)
+4 header field(s) differ, payload bit-identical
 ```
 
 ## How it works
@@ -59,7 +61,7 @@ string tags in the **main header**, inside a self-describing *immutable region*.
    region trailer, leaving the payload untouched;
 2. recomputes the header digests in the signature header (SHA-256, SHA3-256,
    SHA-1 and the header+payload MD5/size, whichever the package used) and drops
-   the signature tags.
+   the tags that sign the header (RSA/DSA/PGP/GPG, the v6 OpenPGP tag).
 
 It handles both rpm v4 and v6 packages. v6 adds a SHA3-256 header digest and
 requires the index sorted by tag with the data store in that order, so the

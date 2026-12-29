@@ -14,16 +14,20 @@ TAG_NAMES = {
     1000: "NAME", 1001: "VERSION", 1002: "RELEASE", 1004: "SUMMARY", 1006: "BUILDTIME",
     1007: "BUILDHOST", 1009: "SIZE", 1014: "LICENSE", 1015: "PACKAGER", 1016: "GROUP",
     1022: "ARCH", 1023: "PREIN", 1024: "POSTIN", 1025: "PREUN", 1026: "POSTUN",
-    1044: "SOURCERPM", 1064: "RPMVERSION", 1085: "PREINPROG", 1086: "POSTINPROG",
+    1037: "FILEFLAGS", 1044: "SOURCERPM", 1048: "REQUIREFLAGS", 1049: "REQUIRENAME",
+    1050: "REQUIREVERSION", 1064: "RPMVERSION", 1085: "PREINPROG", 1086: "POSTINPROG",
     1087: "PREUNPROG", 1088: "POSTUNPROG", 1124: "PAYLOADFORMAT", 1125: "PAYLOADCOMPRESSOR",
-    1126: "PAYLOADFLAGS", 5092: "PAYLOADDIGEST", 261: "COOKIE",
+    1126: "PAYLOADFLAGS", 1143: "FILEDEPENDSX", 1144: "FILEDEPENDSN", 1145: "DEPENDSDICT",
+    5092: "PAYLOADDIGEST", 261: "COOKIE",
 }
 SIG_NAMES = {
-    62: "HEADERSIGNATURES", 268: "RSA", 267: "DSA", 1002: "PGP", 1005: "GPG",
-    269: "SHA1", 273: "SHA256", 1004: "MD5", 1000: "SIZE", 270: "LONGSIZE",
-    1007: "PAYLOADSIZE", 1008: "RESERVEDSPACE", 274: "OPENPGP", 275: "SIG_TIME",
+    62: "HEADERSIGNATURES", 267: "DSAHEADER", 268: "RSAHEADER",
+    269: "SHA1HEADER", 270: "LONGSIGSIZE", 273: "SHA256HEADER",
+    274: "FILESIGNATURES", 275: "FILESIGNATURELENGTH", 278: "OPENPGP",
+    279: "SHA3_256HEADER", 1000: "SIGSIZE", 1002: "SIGPGP", 1004: "SIGMD5",
+    1005: "SIGGPG", 1007: "PAYLOADSIZE", 1008: "RESERVEDSPACE",
 }
-SIGNATURE_PRESENT = {268, 267, 1002, 1005}
+SIGNATURE_PRESENT = {268, 267, 1002, 1005, 278}
 
 
 def _decode(e: Entry):
@@ -40,6 +44,20 @@ def _decode(e: Entry):
 
 def _name(tag: int) -> str:
     return TAG_NAMES.get(tag, str(tag))
+
+
+def _sig_name(tag: int) -> str:
+    return str(SIG_NAMES.get(tag, tag))
+
+
+def _brief(e: Entry, limit: int = 18) -> str:
+    """Compact value for signature-header lines; digests are long hex strings."""
+    if e.type == BIN:
+        # binary blobs (digests, signatures, reserved padding): prefix + size,
+        # so a padding-only change still shows
+        return f"{e.data.hex()[:limit]}... ({len(e.data)} bytes)"
+    v = str(_decode(e))
+    return v if len(v) <= limit else v[:limit] + "..."
 
 
 def _payload_sha(rpm: Rpm) -> str:
@@ -97,23 +115,33 @@ def cmd_diff(args) -> int:
     a, b = fmt.load(args.a), fmt.load(args.b)
     ta = {e.tag: e for e in a.main[1:]}
     tb = {e.tag: e for e in b.main[1:]}
-    added = sorted(set(tb) - set(ta))
-    removed = sorted(set(ta) - set(tb))
-    changed = sorted(t for t in set(ta) & set(tb) if ta[t].data != tb[t].data)
-    for t in removed:
+    sa = {e.tag: e for e in a.sig[1:]}
+    sb = {e.tag: e for e in b.sig[1:]}
+    n = 0
+    for t in sorted(set(ta) - set(tb)):
         print(f"- {_name(t):<14} {_decode(ta[t])!r}")
-    for t in added:
+        n += 1
+    for t in sorted(set(tb) - set(ta)):
         print(f"+ {_name(t):<14} {_decode(tb[t])!r}")
-    for t in changed:
-        print(f"~ {_name(t):<14} {_decode(ta[t])!r} -> {_decode(tb[t])!r}")
-    sig_a = sorted(SIG_NAMES.get(e.tag, e.tag) for e in a.sig if e.tag in SIGNATURE_PRESENT) or ["none"]
-    sig_b = sorted(SIG_NAMES.get(e.tag, e.tag) for e in b.sig if e.tag in SIGNATURE_PRESENT) or ["none"]
-    if sig_a != sig_b:
-        print(f"~ signature     {sig_a} -> {sig_b}")
+        n += 1
+    for t in sorted(set(ta) & set(tb)):
+        if ta[t].data != tb[t].data:
+            print(f"~ {_name(t):<14} {_decode(ta[t])!r} -> {_decode(tb[t])!r}")
+            n += 1
+    # the signature header moves too: digests are recomputed, signatures dropped
+    for t in sorted(set(sa) - set(sb)):
+        print(f"- sig {_sig_name(t):<14} ({len(sa[t].data)} bytes)")
+        n += 1
+    for t in sorted(set(sb) - set(sa)):
+        print(f"+ sig {_sig_name(t):<14} {_brief(sb[t])}")
+        n += 1
+    for t in sorted(set(sa) & set(sb)):
+        if sa[t].data != sb[t].data:
+            print(f"~ sig {_sig_name(t):<14} {_brief(sa[t])} -> {_brief(sb[t])}")
+            n += 1
     same = a.payload == b.payload
     print(f"payload: {'IDENTICAL' if same else 'DIFFERENT'} "
           f"({_payload_sha(a)[:16]} / {_payload_sha(b)[:16]})")
-    n = len(added) + len(removed) + len(changed)
     print(f"{n} header field(s) differ"
           + (", payload bit-identical" if same else ", payload changed"))
     return 0
@@ -137,7 +165,7 @@ def main(argv=None) -> int:
     g.add_argument("--interpreter", default="/bin/sh", help="interpreter (default: /bin/sh)")
     g.set_defaults(func=cmd_graft)
 
-    d = sub.add_parser("diff", help="compare two packages, header tag by header tag")
+    d = sub.add_parser("diff", help="compare two packages, main and signature header tag by tag")
     d.add_argument("a")
     d.add_argument("b")
     d.set_defaults(func=cmd_diff)

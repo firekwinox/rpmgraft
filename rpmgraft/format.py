@@ -53,9 +53,11 @@ SCRIPTLETS = {
 
 SIG_SHA1, SIG_SHA256, SIG_SHA3_256, SIG_MD5 = 269, 273, 279, 1004
 SIG_SIZE, SIG_LONGSIZE = 1000, 270
-# tags that sign content; dropped when we repackage.
-# v4: RSA/DSA/PGP/GPG and the OpenPGP metadata. v6: the OpenPGP signature (278).
-SIG_SIGNATURE_TAGS = {267, 268, 1002, 1005, 274, 275, 278}
+# tags that sign the header; dropped when we repackage, since the header changes.
+# v4: RSA/DSA/PGP/GPG. v6: the OpenPGP signature (278).
+# The fsverity file-signature tags (274/275) sign file content only, which the
+# graft never touches, so they are kept.
+SIG_SIGNATURE_TAGS = {267, 268, 1002, 1005, 278}
 
 
 class RpmError(Exception):
