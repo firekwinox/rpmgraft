@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import struct
 import sys
 
@@ -74,6 +75,9 @@ def cmd_inspect(args) -> int:
         if e.tag in (fmt.SIG_SHA256, fmt.SIG_MD5):
             print(f"  sig {SIG_NAMES.get(e.tag, e.tag):<16} {_decode(e)}")
     region = rpm.main[0]
+    if len(region.data) != 16:
+        print("error: bad immutable-region trailer in main header", file=sys.stderr)
+        return 1
     _, _, negoff, _ = struct.unpack(">iiii", region.data)
     inside = -negoff // 16
     print(f"immutable region: {inside} of {len(rpm.main)} tags inside"
@@ -93,6 +97,10 @@ def cmd_inspect(args) -> int:
 
 
 def cmd_graft(args) -> int:
+    if os.path.realpath(args.out) == os.path.realpath(args.rpm):
+        print("error: refusing to overwrite the input package; choose a different -o path",
+              file=sys.stderr)
+        return 2
     rpm = fmt.load(args.rpm)
     script = open(args.script_file).read() if args.script_file else args.script
     if script is None:

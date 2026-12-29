@@ -91,13 +91,29 @@ def _parse_header(buf: bytes, off: int) -> tuple[list[Entry], int, int]:
     """Return (entries, data_start, end). entries[0] is the region."""
     if buf[off:off + 4] != MAGIC:
         raise RpmError(f"bad header magic at offset {off}")
+    if off + 16 > len(buf):
+        raise RpmError(f"truncated header at offset {off}")
     nindex, hsize = struct.unpack(">II", buf[off + 8:off + 16])
+    if nindex == 0:
+        raise RpmError(f"header at offset {off} has no entries (missing region trailer)")
     idx = off + 16
     data = idx + nindex * 16
+    if data + hsize > len(buf):
+        raise RpmError(f"header at offset {off} overruns the end of the file")
     entries = []
     for k in range(nindex):
         tag, typ, o, c = struct.unpack(">IIII", buf[idx + k * 16:idx + (k + 1) * 16])
-        size = _entry_size(buf, data + o, typ, c)
+        if typ > I18N:
+            raise RpmError(f"entry tag {tag} in header at offset {off} has unknown type {typ}")
+        if typ in (STRING, STRING_ARRAY, I18N) and c > hsize:
+            # every string takes at least one byte, so count cannot exceed the store
+            raise RpmError(f"entry tag {tag} in header at offset {off} has impossible count {c}")
+        try:
+            size = _entry_size(buf, data + o, typ, c)
+        except ValueError:
+            raise RpmError(f"entry tag {tag} in header at offset {off} has an unterminated string")
+        if o + size > hsize:
+            raise RpmError(f"entry tag {tag} in header at offset {off} overruns the data store")
         entries.append(Entry(tag, typ, buf[data + o:data + o + size], c))
     return entries, data, data + hsize
 
@@ -158,10 +174,10 @@ class Rpm:
         """Recompute signature-header digests over the new main header, drop signatures."""
         hpl = self.main_raw + self.payload
         recomputed = {
-            SIG_SHA1: (hashlib.sha1(self.main_raw).hexdigest().encode() + b"\x00", STRING, 1),
+            SIG_SHA1: (hashlib.sha1(self.main_raw, usedforsecurity=False).hexdigest().encode() + b"\x00", STRING, 1),
             SIG_SHA256: (hashlib.sha256(self.main_raw).hexdigest().encode() + b"\x00", STRING, 1),
             SIG_SHA3_256: (hashlib.sha3_256(self.main_raw).hexdigest().encode() + b"\x00", STRING, 1),
-            SIG_MD5: (hashlib.md5(hpl).digest(), BIN, 16),
+            SIG_MD5: (hashlib.md5(hpl, usedforsecurity=False).digest(), BIN, 16),
             SIG_SIZE: (struct.pack(">I", len(hpl) & 0xFFFFFFFF), INT32, 1),
             SIG_LONGSIZE: (struct.pack(">q", len(hpl)), INT64, 1),
         }

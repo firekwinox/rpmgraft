@@ -5,10 +5,15 @@ is only as valid as rpmgraft's own parser requires, which is enough to test
 parsing, grafting, payload preservation and the diff logic.
 """
 import hashlib
+import os
 import struct
+import sys
+
+# allow running as `python3 tests/test_roundtrip.py` straight from the checkout
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rpmgraft.format import (
-    HEADERIMMUTABLE, HEADERSIGNATURES, INT32, STRING, Entry, Rpm, RpmError,
+    HEADERIMMUTABLE, HEADERSIGNATURES, INT32, MAGIC, STRING, Entry, Rpm, RpmError,
     SIG_SHA256, SIG_SIZE, _emit_header,
 )
 
@@ -102,6 +107,57 @@ def test_diff_covers_both_headers():
     assert "~ sig SHA256HEADER" in text  # digest recomputed over the new header
     assert "~ sig SIGSIZE" in text       # header grew, so the size tag moves
     assert "4 header field(s) differ" in text
+
+
+def test_malformed_input_raises_rpmerror():
+    """Corrupt packages must fail with RpmError, never a bare traceback."""
+    raw = make_rpm()
+    main_off = raw.find(MAGIC, 97)  # the first magic, at 96, is the signature header
+
+    def expect_rpmerror(blob):
+        try:
+            Rpm(blob)
+        except RpmError:
+            return
+        except Exception as exc:
+            raise AssertionError(f"{type(exc).__name__} escaped instead of RpmError: {exc}")
+        raise AssertionError("malformed package was accepted")
+
+    expect_rpmerror(raw[:120])  # truncated file
+    m = bytearray(raw)  # main header with no entries
+    m[main_off + 8:main_off + 12] = struct.pack(">I", 0)
+    expect_rpmerror(bytes(m))
+    m = bytearray(raw)  # unknown entry type
+    m[main_off + 20:main_off + 24] = struct.pack(">I", 99)
+    expect_rpmerror(bytes(m))
+    m = bytearray(raw)  # string offset past the end of the file
+    m[main_off + 40:main_off + 44] = struct.pack(">I", 0xFFFFFFF0)
+    expect_rpmerror(bytes(m))
+    m = bytearray(raw)  # entry data past the end of the data store
+    m[main_off + 24:main_off + 28] = struct.pack(">I", 0x1000)
+    expect_rpmerror(bytes(m))
+
+
+def test_graft_refuses_to_overwrite_input():
+    import contextlib
+    import io
+    import tempfile
+    from argparse import Namespace
+
+    from rpmgraft.cli import cmd_graft
+
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "pkg.rpm")
+        with open(p, "wb") as fh:
+            fh.write(make_rpm())
+        with open(p, "rb") as fh:
+            before = fh.read()
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = cmd_graft(Namespace(rpm=p, out=p, hook="post", script="echo hi",
+                                     script_file=None, interpreter="/bin/sh"))
+        assert rc != 0, "graft accepted an output path identical to the input"
+        with open(p, "rb") as fh:
+            assert fh.read() == before, "input package was modified"
 
 
 if __name__ == "__main__":
