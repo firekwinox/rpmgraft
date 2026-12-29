@@ -106,8 +106,9 @@ def cmd_graft(args) -> int:
     if script is None:
         print("error: pass --script or --script-file", file=sys.stderr)
         return 2
+    mode = "overwrite" if args.overwrite else "append" if args.append else "refuse"
     try:
-        rpm.graft_scriptlet(args.hook, script, args.interpreter)
+        rpm.graft_scriptlet(args.hook, script, args.interpreter, mode)
     except RpmError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -116,6 +117,19 @@ def cmd_graft(args) -> int:
     print(f"grafted %{args.hook} into {args.out}")
     print(f"  payload untouched: sha256 {_payload_sha(rpm)[:16]} ({len(rpm.payload)} bytes)")
     print(f"  signature: dropped (package is now unsigned; re-sign with rpmsign if you own a key)")
+    # print the scriptlet back from the written file, so the final payload can
+    # be verified exactly as stored rather than trusted from memory
+    check = fmt.load(args.out)
+    text_tag, prog_tag = fmt.SCRIPTLETS[args.hook]
+    final = check.main_tag(text_tag)
+    if final is None:
+        print("error: output package lost the scriptlet; not claiming success", file=sys.stderr)
+        return 1
+    prog = check.main_tag(prog_tag)
+    print(f"  final %{args.hook} scriptlet (interpreter: "
+          f"{_decode(prog) if prog else '/bin/sh (rpm default)'}), exactly as stored:")
+    for line in _decode(final).split("\n"):
+        print(f"    {line}")
     return 0
 
 
@@ -170,7 +184,13 @@ def main(argv=None) -> int:
                    help="scriptlet to add (default: post)")
     g.add_argument("--script", help="scriptlet body")
     g.add_argument("--script-file", help="read the scriptlet body from a file")
-    g.add_argument("--interpreter", default="/bin/sh", help="interpreter (default: /bin/sh)")
+    g.add_argument("--interpreter", default=None,
+                   help="scriptlet interpreter (default: keep the existing one, else /bin/sh)")
+    mx = g.add_mutually_exclusive_group()
+    mx.add_argument("--overwrite", action="store_true",
+                    help="replace the scriptlet if this hook already has one")
+    mx.add_argument("--append", action="store_true",
+                    help="append to the existing scriptlet, separated by one newline")
     g.set_defaults(func=cmd_graft)
 
     d = sub.add_parser("diff", help="compare two packages, main and signature header tag by tag")

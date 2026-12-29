@@ -152,23 +152,55 @@ class Rpm:
         pad = b"\x00" * ((-len(sig)) % 8)
         return self.lead + sig + pad + self.main_raw + self.payload
 
-    def graft_scriptlet(self, hook: str, script: str, interpreter: str = "/bin/sh") -> None:
-        """Add a scriptlet to the main header, in place, without touching the payload."""
+    def graft_scriptlet(self, hook: str, script: str, interpreter: str | None = None,
+                        mode: str = "refuse") -> str:
+        """Graft a scriptlet into the main header, in place, payload untouched.
+
+        mode "refuse" (default) fails when the hook already has a scriptlet,
+        "overwrite" replaces the existing script, "append" adds the new script
+        after it, separated by a single newline. An existing interpreter tag is
+        kept unless `interpreter` is passed explicitly. Returns the final script
+        text exactly as stored in the header.
+        """
         if hook not in SCRIPTLETS:
             raise RpmError(f"unknown hook {hook!r}; choose from {', '.join(SCRIPTLETS)}")
+        if mode not in ("refuse", "overwrite", "append"):
+            raise RpmError(f"unknown mode {mode!r}; choose from refuse, overwrite, append")
+        if "\x00" in script:
+            raise RpmError("script contains a NUL byte, which an rpm STRING cannot store")
         text_tag, prog_tag = SCRIPTLETS[hook]
-        if self.main_tag(text_tag) is not None:
-            raise RpmError(
-                f"package already has a %{hook} scriptlet; pick another hook "
-                "(pre, post, preun, postun) so nothing is overwritten")
-        self.main.append(Entry(text_tag, STRING, script.encode() + b"\x00", 1))
-        self.main.append(Entry(prog_tag, STRING, interpreter.encode() + b"\x00", 1))
+        existing = self.main_tag(text_tag)
+        if existing is None:
+            prog = interpreter or "/bin/sh"
+            self.main.append(Entry(text_tag, STRING, script.encode() + b"\x00", 1))
+            self.main.append(Entry(prog_tag, STRING, prog.encode() + b"\x00", 1))
+            final = script
+        else:
+            if mode == "refuse":
+                raise RpmError(
+                    f"package already has a %{hook} scriptlet; pick another hook "
+                    "or choose overwrite/append mode so nothing is clobbered")
+            old = existing.data.split(b"\x00", 1)[0].decode("utf-8", "replace")
+            if mode == "overwrite":
+                final = script
+            else:
+                old = old.rstrip("\n")
+                final = old + "\n" + script if old else script
+            existing.type, existing.count = STRING, 1
+            existing.data = final.encode() + b"\x00"
+            prog_entry = self.main_tag(prog_tag)
+            if interpreter is not None:
+                if prog_entry is None:
+                    self.main.append(Entry(prog_tag, STRING, interpreter.encode() + b"\x00", 1))
+                else:
+                    prog_entry.data = interpreter.encode() + b"\x00"
         # rpm v6 requires the index sorted by tag and the data store in that
         # same order, so rebuild the whole region rather than splicing.
         members = sorted(self.main[1:], key=lambda e: e.tag)
         self.main_raw = _emit_header(HEADERIMMUTABLE, members)
         self.main, _, _ = _parse_header(self.main_raw, 0)
         self._reseal()
+        return final
 
     def _reseal(self) -> None:
         """Recompute signature-header digests over the new main header, drop signatures."""

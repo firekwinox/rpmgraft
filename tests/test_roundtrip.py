@@ -154,10 +154,79 @@ def test_graft_refuses_to_overwrite_input():
             before = fh.read()
         with contextlib.redirect_stderr(io.StringIO()):
             rc = cmd_graft(Namespace(rpm=p, out=p, hook="post", script="echo hi",
-                                     script_file=None, interpreter="/bin/sh"))
+                                     script_file=None, interpreter="/bin/sh",
+                                     overwrite=False, append=False))
         assert rc != 0, "graft accepted an output path identical to the input"
         with open(p, "rb") as fh:
             assert fh.read() == before, "input package was modified"
+
+
+def test_graft_overwrite_and_append_modes():
+    rpm = Rpm(make_rpm())
+    rpm.graft_scriptlet("post", "echo one")
+    try:
+        rpm.graft_scriptlet("post", "echo x")
+        raise AssertionError("default mode should refuse an existing hook")
+    except RpmError:
+        pass
+    final = rpm.graft_scriptlet("post", "echo two", mode="overwrite")
+    assert final == "echo two"
+    assert Rpm(rpm.to_bytes()).main_tag(1024).data == b"echo two\x00"
+    final = rpm.graft_scriptlet("post", "echo three", mode="append")
+    assert final == "echo two\necho three"
+    out = Rpm(rpm.to_bytes())
+    assert out.main_tag(1024).data == b"echo two\necho three\x00"
+    assert sum(1 for e in out.main if e.tag == 1024) == 1  # still a single POSTIN tag
+
+
+def test_graft_keeps_existing_interpreter():
+    rpm = Rpm(make_rpm())
+    rpm.graft_scriptlet("post", "echo one", "/bin/bash")
+    rpm.graft_scriptlet("post", "echo two", mode="overwrite")  # no interpreter passed
+    assert Rpm(rpm.to_bytes()).main_tag(1086).data == b"/bin/bash\x00"  # kept
+    rpm.graft_scriptlet("post", "echo three", "/bin/zsh", mode="append")  # explicit override
+    out = Rpm(rpm.to_bytes())
+    assert out.main_tag(1086).data == b"/bin/zsh\x00"
+    assert out.main_tag(1024).data == b"echo two\necho three\x00"
+
+
+def test_graft_cli_prints_final_payload():
+    import contextlib
+    import io
+    import tempfile
+    from argparse import Namespace
+
+    from rpmgraft.cli import cmd_graft
+
+    with tempfile.TemporaryDirectory() as d:
+        src, mid, dst = (os.path.join(d, n) for n in ("a.rpm", "b.rpm", "c.rpm"))
+        with open(src, "wb") as fh:
+            fh.write(make_rpm())
+        ns = dict(rpm=src, out=mid, hook="post", script="echo one", script_file=None,
+                  interpreter=None, overwrite=False, append=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert cmd_graft(Namespace(**ns)) == 0
+        ns.update(rpm=mid, out=dst, script="echo two", append=True)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert cmd_graft(Namespace(**ns)) == 0
+        assert "    echo one\n    echo two\n" in buf.getvalue()  # final payload as stored
+        with open(dst, "rb") as fh:
+            assert Rpm(fh.read()).main_tag(1024).data == b"echo one\necho two\x00"
+
+
+def test_graft_flags_are_mutually_exclusive():
+    import contextlib
+    import io
+
+    from rpmgraft.cli import main
+
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(["graft", "a.rpm", "-o", "b.rpm", "--script", "x", "--overwrite", "--append"])
+            raise AssertionError("--overwrite and --append should be mutually exclusive")
+        except SystemExit as exc:
+            assert exc.code == 2
 
 
 if __name__ == "__main__":
